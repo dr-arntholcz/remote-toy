@@ -29,10 +29,10 @@ int led_state = 0, moved = 0, turn = 0, brake = 0;
 #define HREF_GPIO_NUM     23
 #define PCLK_GPIO_NUM     22
 
-const char* ssid     = "example_your_wi-fi_name"; // CHANGE HERE
+const char* ssid     = ""; // CHANGE HERE
 const char* password = ""; // CHANGE HERE
 
-const char* websockets_server_host = "example.com"; //CHANGE HERE
+const char* websockets_server_host = ""; //CHANGE HERE
 const uint16_t websockets_server_port_m = 8025; // Управление
 const uint16_t websockets_server_port_v = 8026; // Видео
 
@@ -79,9 +79,20 @@ esp_err_t init_camera() {
   return ESP_OK;
 }
 
+void stop_motors() {
+  moved = 0;
+  turn = 0;
+  brake = 0;
+  analogWrite(12, 0);
+  analogWrite(13, 0);
+  digitalWrite(14, LOW);
+  digitalWrite(15, LOW);
+}
+
 void handleEvents_m(WStype_t type, uint8_t * payload, size_t length) {
   switch(type) {
     case WStype_DISCONNECTED:
+      stop_motors();
       Serial.println("[WS_M] Отключён");
       break;
     case WStype_CONNECTED:
@@ -89,6 +100,7 @@ void handleEvents_m(WStype_t type, uint8_t * payload, size_t length) {
       client_m.sendTXT("Подключен к серверу управления");
       break;
     case WStype_TEXT:
+    {
       Serial.printf("[WS_M] Получен текст: %s\n", payload);
 
       StaticJsonDocument<200> doc;
@@ -108,12 +120,30 @@ void handleEvents_m(WStype_t type, uint8_t * payload, size_t length) {
         digitalWrite(2, !digitalRead(2));
       }
 
-      if(moved > 0) {
-        analogWrite(12, moved + brake);
-        analogWrite(13, 0 + brake);
-      } else if(moved < 0) {
-        analogWrite(12, 0 + brake);
-        analogWrite(13, (moved * -1) + brake);
+      // Итоговая тяга: газ минус тормоз (может быть от -255 до +255)
+      int force = 0;
+      
+      if (moved > 0) {
+        // Едем вперед: тормоз уменьшает тягу вперед, а при сильном нажатии — дает реверс
+        force = moved - brake;
+      } else if (moved < 0) {
+        // Едем назад: тормоз гасит тягу назад, а при сильном нажатии — толкает вперед
+        force = moved + brake;
+      } else {
+        // Газ отпущен: тормоз работает как мягкий реверс (если машинка катится вперед)
+        force = -brake; 
+      }
+      
+      // Ограничиваем итоговое значение в рамках -255..255
+      force = constrain(force, -255, 255);
+      
+      // Подаем сигнал на драйвер
+      if (force > 0) {
+        analogWrite(12, force);
+        analogWrite(13, 0);
+      } else if (force < 0) {
+        analogWrite(12, 0);
+        analogWrite(13, -force);
       } else {
         analogWrite(12, 0);
         analogWrite(13, 0);
@@ -129,6 +159,7 @@ void handleEvents_m(WStype_t type, uint8_t * payload, size_t length) {
         digitalWrite(14, LOW);
         digitalWrite(15, LOW);
       }
+  }
       break;
   }
 }
@@ -174,6 +205,8 @@ void setup() {
   // Подключаемся к серверу управления
   client_m.begin(websockets_server_host, websockets_server_port_m, "/");
   client_m.onEvent(handleEvents_m);
+  client_m.enableHeartbeat(1000, 500, 2); // Проверка связи с сервером независимо от нажатий кнопок
+
 
   // Подключаемся к видеосерверу
   client_v.begin(websockets_server_host, websockets_server_port_v, "/");
@@ -186,17 +219,15 @@ void loop() {
   client_m.loop();
   client_v.loop();
 
-  // Захват изображения и отправка по видеоканалу
-  fb = esp_camera_fb_get();
-  if (!fb) {
-    Serial.println("Ошибка получения кадра камеры");
-    return;
+  if (!client_m.isConnected() && (moved != 0 || turn != 0 || brake != 0)) {
+    stop_motors();
   }
 
-  client_v.sendBIN((const uint8_t*)fb->buf, fb->len);
-  Serial.println("Кадр отправлен");
-
-  esp_camera_fb_return(fb);
-
-//  delay(100); // Управляет частотой кадров
+  if (client_v.isConnected()) {
+    fb = esp_camera_fb_get();
+    if (fb) {
+      client_v.sendBIN((const uint8_t*)fb->buf, fb->len);
+      esp_camera_fb_return(fb);
+    }
+  }
 }
