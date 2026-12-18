@@ -1,29 +1,33 @@
+import os
+# Обязательно ДО импорта pygame, чтобы джойстик работал в фоне
+os.environ["SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"] = "1"
+
 import pygame
-import json
+import struct
 import asyncio
 import websockets
 import threading
 import queue
-import sys
-import binascii
+import time
+import logging
 from io import BytesIO
 from PIL import Image, UnidentifiedImageError
-import time
+
+# Настраиваем логирование (INFO показывает подключения, WARNING только ошибки)
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 
 # === Глобальные переменные ===
 trim = 0
-joystick_data_queue = queue.Queue()  # Для джойстика
+# Очередь для команд джойстика. maxsize=5 предотвращает накопление лагов
+joystick_data_queue = queue.Queue(maxsize=5)
+# Очередь для видео. maxsize=3: если Python не успевает, старые кадры удаляются для низкой задержки
+image_bytes_queue = queue.Queue(maxsize=3)
 stop_event = threading.Event()
 
-# Для изображений
-current_image_surface = None
-image_lock = threading.Lock()
-
-# Цвета
 BLACK = pygame.Color('black')
 WHITE = pygame.Color('white')
 
-class TextPrint(object):
+class TextPrint:
     def __init__(self):
         self.reset()
         self.font = pygame.font.Font(None, 20)
@@ -38,207 +42,225 @@ class TextPrint(object):
         self.y = 10
         self.line_height = 15
 
-    def indent(self):
-        self.x += 10
+# === Обработчик WebSocket управления (Порт 8025) ===
+async def handler_joystick(websocket):
+    logging.info("🌐 Клиент джойстика подключен!")
+    try:
+        while not stop_event.is_set():
+            try:
+                # Берем 6-байтный пакет и мгновенно отправляем
+                data = joystick_data_queue.get_nowait()
+                await websocket.send(data)
+            except queue.Empty:
+                # Микро-пауза, чтобы не грузить CPU на 100% в холостом цикле
+                await asyncio.sleep(0.01)
+            except websockets.exceptions.ConnectionClosed:
+                logging.warning("🌐 Соединение джойстика разорвано")
+                break
+    except Exception as e:
+        logging.error(f"❌ Ошибка джойстика: {e}")
+    finally:
+        logging.info("🔄 Обработчик джойстика завершён")
 
-    def unindent(self):
-        self.x -= 10
+# === Обработчик WebSocket видео (Порт 8026) ===
+async def handle_image_connection(websocket):
+    logging.info("📷 Клиент изображения подключен!")
+    try:
+        while not stop_event.is_set():
+            try:
+                message = await asyncio.wait_for(websocket.recv(), timeout=0.1)
+                # Проверяем, что это байты и это похоже на картинку (> 1000 байт)
+                if isinstance(message, bytes) and len(message) > 1000:
+                    if image_bytes_queue.full():
+                        try:
+                            image_bytes_queue.get_nowait() # Удаляем самый старый кадр
+                        except queue.Empty:
+                            pass
+                    image_bytes_queue.put_nowait(message)
+            except asyncio.TimeoutError:
+                continue
+            except websockets.exceptions.ConnectionClosed:
+                logging.warning("📷 Соединение видео разорвано")
+                break
+    except Exception as e:
+        logging.error(f"❌ Ошибка видео: {e}")
 
-# === Функции джойстика ===
-def joystick_thread_func(data_queue, stop_evt):
+# === Поток Pygame (Отрисовка + Чтение джойстика) ===
+def run_pygame_loop():
     global trim
     pygame.init()
     pygame.joystick.init()
 
-    if pygame.joystick.get_count() == 0:
-        print("❌ Джойстик не найден в потоке джойстика!")
-        pygame.quit()
-        return
+    joy = None
+    if pygame.joystick.get_count() > 0:
+        joy = pygame.joystick.Joystick(0)
+        joy.init()
+        logging.info(f"✅ Джойстик найден: {joy.get_name()}")
+    else:
+        logging.error("❌ Джойстик НЕ найден! Подключите геймпад.")
 
-    joy = pygame.joystick.Joystick(0)
-    joy.init()
-    print(f"✅ Джойстик инициализирован: {joy.get_name()}")
-
-    while not stop_evt.is_set():
-        for event in pygame.event.get():
-            if event.type == pygame.JOYBUTTONDOWN:
-                if event.button == 10:
-                    trim -= 1
-                elif event.button == 11:
-                    trim += 1
-
-        try:
-            throttle = round(joy.get_axis(3) * 255, 2) - 1
-            brake = round((joy.get_axis(5) + 1) * 127, 2)
-            direction = round(joy.get_axis(0) * 255, 2) - 1 + trim
-            l = joy.get_button(4)
-
-            data = {
-                "led_state": l,
-                "moved": throttle,
-                "turn": direction,
-                "brake": brake,
-                "trim": trim
-            }
-            if not data_queue.full():
-                data_queue.put(data)
-        except Exception as e:
-            print(f"Ошибка при чтении джойстика: {e}")
-
-    pygame.quit()
-
-async def handler_joystick(websocket):
-    print("🌐 Клиент джойстика подключен")
-    try:
-        while not stop_event.is_set():
-            try:
-                if not joystick_data_queue.empty():
-                    data = joystick_data_queue.get_nowait()
-                    await websocket.send(json.dumps(data))
-            except queue.Empty:
-                pass
-
-            try:
-                message = await asyncio.wait_for(websocket.recv(), timeout=0.1)
-                print(f"Получено от клиента джойстика: {message}")
-            except asyncio.TimeoutError:
-                continue
-            except websockets.exceptions.ConnectionClosed:
-                print("🌐 Клиент джойстика отключился")
-                break
-    except Exception as e:
-        print(f"Ошибка в обработчике джойстика: {e}")
-    finally:
-        print("Обработчик джойстика завершён")
-
-def is_valid_image(image_bytes):
-    try:
-        Image.open(BytesIO(image_bytes))
-        return True
-    except UnidentifiedImageError:
-        print("❌ Изображение повреждено")
-        return False
-
-async def handle_image_connection(websocket):
-    print("📷 Клиент изображения подключен")
-    try:
-        async for message in websocket:
-            if isinstance(message, bytes) and len(message) > 5000:
-                if is_valid_image(message):
-                    # Преобразуем изображение в pygame.Surface
-                    pil_image = Image.open(BytesIO(message))
-                    pil_image = pil_image.convert("RGB")  # Убедиться, что формат RGB
-                    mode = pil_image.mode
-                    size = pil_image.size
-                    data = pil_image.tobytes()
-
-                    img_surface = pygame.image.fromstring(data, size, mode)
-                    
-                    # Масштабируем изображение под размер окна (например, 480x360)
-                    img_surface = pygame.transform.scale(img_surface, (480, 360))
-
-                    global current_image_surface
-                    with image_lock:
-                        current_image_surface = img_surface
-    except websockets.exceptions.ConnectionClosed:
-        print("📷 Клиент изображения отключён")
-
-def run_pygame_loop():
-    global trim, current_image_surface
-    pygame.init()
-    screen = pygame.display.set_mode((500, 700))  # Размер окна
-    pygame.display.set_caption("🎮 Joystick Controller + Camera Feed")
+    screen = pygame.display.set_mode((500, 520))
+    pygame.display.set_caption("🎮 FPV Controller (Binary Struct)")
     clock = pygame.time.Clock()
     textPrint = TextPrint()
 
-    running = True
-    last_joystick_data = {"led_state": 0, "moved": 0, "turn": 0, "brake": 0, "trim": trim}
+    last_sent_data = None
+    last_send_time = 0.0
+    current_image_surface = None
 
-    print("🎨 Pygame запущен")
+    # 🔥 ЛОГИКА ПЕРЕКЛЮЧЕНИЯ СВЕТА (Тумблер)
+    led_state = 0       # 0 = выкл, 1 = вкл
+    prev_led_btn = 0    # Состояние кнопки в предыдущем кадре
+
+    display_data = {"led": 0, "moved": 0, "turn": 0, "brake": 0, "trim": 0}
+
+    running = True
+    logging.info("🎨 Pygame запущен. Нажмите кнопку 4 для переключения света.")
 
     while running:
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
-                print("🚪 Окно закрыто пользователем")
+                logging.info("🚪 Окно закрыто пользователем")
                 running = False
                 stop_event.set()
-                return
+                break
+            elif event.type == pygame.JOYBUTTONDOWN:
+                if event.button == 10:
+                    trim -= 1
+                    logging.info(f"Trim: {trim}")
+                elif event.button == 11:
+                    trim += 1
+                    logging.info(f"Trim: {trim}")
 
+        if not running:
+            break
+
+        if joy is not None:
+            try:
+                # Чтение осей (значения от -32768 до 32767, масштабируем до -255..255)
+                throttle = int(round(joy.get_axis(3) * 255))
+                brake = int(round((joy.get_axis(5) + 1) * 127.5))
+                # Направление УЖЕ включает trim. ESP32 получает готовое значение.
+                direction = int(round(joy.get_axis(0) * 255)) + trim
+
+                # 1. Считываем текущее состояние кнопки света
+                current_led_btn = int(joy.get_button(4))
+
+                # 2. 🔥 Ловим момент НАЖАТИЯ (переход из 0 в 1)
+                if current_led_btn == 1 and prev_led_btn == 0:
+                    led_state = 1 - led_state  # Инвертируем состояние
+
+                # 3. Запоминаем состояние для следующего кадра
+                prev_led_btn = current_led_btn
+
+                display_data = {
+                    "led": led_state,
+                    "moved": throttle,
+                    "turn": direction,
+                    "brake": brake,
+                    "trim": trim
+                }
+
+                # 🔥 Упаковка в 6 байт: < (little-endian), B (uint8), h (int16), h (int16), B (uint8)
+                data = struct.pack('<BhhB', led_state, throttle, direction, brake)
+                now = time.monotonic()
+
+                # Отправляем только при изменении данных или раз в 0.1 сек как "пульс" связи
+                if data != last_sent_data or (now - last_send_time >= 0.1):
+                    if joystick_data_queue.full():
+                        try:
+                            joystick_data_queue.get_nowait()
+                        except queue.Empty:
+                            pass
+                    joystick_data_queue.put_nowait(data)
+                    last_sent_data = data
+                    last_send_time = now
+            except Exception as e:
+                logging.error(f"Ошибка чтения геймпада: {e}")
+
+        # Обработка видео (в потоке Pygame, чтобы не блокировать asyncio)
         try:
-            while not joystick_data_queue.empty():
-                last_joystick_data = joystick_data_queue.get_nowait()
+            while not image_bytes_queue.empty():
+                raw_bytes = image_bytes_queue.get_nowait()
+                pil_image = Image.open(BytesIO(raw_bytes)).convert("RGB")
+                img_surface = pygame.image.fromstring(pil_image.tobytes(), pil_image.size, pil_image.mode)
+                # Масштабируем под окно (480x360 отлично смотрится на 500x520)
+                current_image_surface = pygame.transform.scale(img_surface, (480, 360))
         except queue.Empty:
             pass
+        except Exception:
+            pass # Игнорируем битые кадры, ждем следующий
 
         # Отрисовка
         screen.fill(WHITE)
+        if current_image_surface:
+            screen.blit(current_image_surface, (10, 10))
 
-        # Если есть изображение, рисуем его вверху
-        with image_lock:
-            img_surf = current_image_surface
-
-        if img_surf:
-            screen.blit(img_surf, (10, 10))  # Рисуем изображение в позиции (10,10)
-
-        # Рисуем текстовые данные под изображением
         textPrint.reset()
-        # Смещаем текст ниже изображения
-        textPrint.y = 370  # Примерно под изображением 480x360
-        textPrint.tprint(screen, "🎮 Joystick Data:")
-        textPrint.tprint(screen, f"Trim: {last_joystick_data.get('trim', trim)}")
-        textPrint.tprint(screen, f"Moved: {last_joystick_data.get('moved', 0)}")
-        textPrint.tprint(screen, f"Turn: {last_joystick_data.get('turn', 0)}")
-        textPrint.tprint(screen, f"Brake: {last_joystick_data.get('brake', 0)}")
-        textPrint.tprint(screen, f"LED: {last_joystick_data.get('led_state', 0)}")
+        textPrint.y = 380 # Смещаем текст под картинку
+        textPrint.tprint(screen, "🎮 FPV Data (Binary 6-byte):")
+        textPrint.tprint(screen, f"Trim: {display_data['trim']}")
+        textPrint.tprint(screen, f"Moved: {display_data['moved']}")
+        textPrint.tprint(screen, f"Turn: {display_data['turn']}")
+        textPrint.tprint(screen, f"Brake: {display_data['brake']}")
+        textPrint.tprint(screen, f"LED: {'ON' if display_data['led'] else 'OFF'}")
+        textPrint.tprint(screen, f"Queue: {joystick_data_queue.qsize()}/{joystick_data_queue.maxsize}")
 
         pygame.display.flip()
-        clock.tick(300)
+        clock.tick(60)
 
     pygame.quit()
-    print("🎨 Pygame завершён")
+    logging.info("🎨 Pygame завершён")
 
-# === Основная асинхронная часть ===
+# === Запуск серверов (Асинхронная часть) ===
 async def start_servers():
-    print("🚀 Запуск серверов...")
+    logging.info("🚀 Запуск серверов...")
 
-    # Джойстик
-    joystick_server = await websockets.serve(handler_joystick, "", 8025)
-    print("🌐 WebSocket джойстика запущен на порту 8025")
+    # 🔥 КРИТИЧЕСКИ ВАЖНО: subprotocols=["arduino"] и отключенные пинги
+    # Это предотвращает конфликт с библиотекой WebSocketsClient на ESP32
+    joystick_server = await websockets.serve(
+        handler_joystick, "0.0.0.0", 8025,
+        subprotocols=["arduino"],
+        ping_interval=None,
+        ping_timeout=None,
+        max_size=10**7
+    )
+    logging.info("✅ Джойстик: 0.0.0.0:8025")
 
-    # Приём изображений
-    image_server = await websockets.serve(handle_image_connection, "", 8026)
-    print("📷 WebSocket изображений запущен на порту 8026")
+    image_server = await websockets.serve(
+        handle_image_connection, "0.0.0.0", 8026,
+        subprotocols=["arduino"],
+        ping_interval=None,
+        ping_timeout=None,
+        max_size=10**7
+    )
+    logging.info("✅ Видео: 0.0.0.0:8026")
 
-    # Ждём, пока не будет установлен stop_event
+    # Ждем сигнала остановки от Pygame (закрытие окна)
     while not stop_event.is_set():
         await asyncio.sleep(0.1)
 
-    print("🛑 Остановка серверов...")
+    logging.info("🛑 Остановка серверов...")
     image_server.close()
     joystick_server.close()
     await image_server.wait_closed()
     await joystick_server.wait_closed()
-    print("✅ Серверы остановлены")
+    logging.info("✅ Серверы остановлены")
 
 def run_main():
-    print("🚀 Запуск объединённой программы...")
+    logging.info("🚀 Запуск FPV системы...")
 
-    # Запускаем джойстик в отдельном потоке
-    joystick_thread = threading.Thread(target=joystick_thread_func, args=(joystick_data_queue, stop_event), daemon=True)
-    joystick_thread.start()
-
-    # Запускаем pygame в отдельном потоке
+    # Запускаем Pygame в отдельном потоке
     pygame_thread = threading.Thread(target=run_pygame_loop, daemon=True)
     pygame_thread.start()
 
-    # Запускаем асинхронные серверы в основном потоке
     try:
+        # Асинхронный цикл запускаем в главном потоке
         asyncio.run(start_servers())
     except KeyboardInterrupt:
-        print("\n🛑 Программа прервана пользователем")
+        logging.info("\n🛑 Прервано пользователем (Ctrl+C)")
     finally:
         stop_event.set()
-        print("✅ Программа завершена")
 
 if __name__ == "__main__":
     run_main()

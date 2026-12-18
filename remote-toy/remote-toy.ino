@@ -1,17 +1,19 @@
 #include "esp_camera.h"
 #include <WiFi.h>
 #include <WebSocketsClient.h>
-#include "esp_timer.h"
-#include "img_converters.h"
-#include "fb_gfx.h"
-#include "soc/soc.h" //disable brownout problems
-#include "soc/rtc_cntl_reg.h" //disable brownout problems
-#include "driver/gpio.h"
-#include <ArduinoJson.h>
+#include "soc/rtc_cntl_reg.h" // Для отключения brownout
 
-int led_state = 0, moved = 0, turn = 0, brake = 0;
+// 🔥 Строгая бинарная структура (6 байт), без выравнивания
+#pragma pack(push, 1)
+struct ControlPacket {
+  uint8_t led_state; // 1 байт (0 или 1)
+  int16_t moved;     // 2 байта (газ/назад, -255 до 255)
+  int16_t turn;      // 2 байта (поворот, уже с trim от Python)
+  uint8_t brake;     // 1 байт (тормоз, 0 до 255)
+};
+#pragma pack(pop)
 
-// configuration for AI Thinker Camera board
+// Конфигурация пинов для AI Thinker ESP32-CAM
 #define PWDN_GPIO_NUM     32
 #define RESET_GPIO_NUM    -1
 #define XCLK_GPIO_NUM      0
@@ -29,205 +31,181 @@ int led_state = 0, moved = 0, turn = 0, brake = 0;
 #define HREF_GPIO_NUM     23
 #define PCLK_GPIO_NUM     22
 
-const char* ssid     = ""; // CHANGE HERE
-const char* password = ""; // CHANGE HERE
+const char* ssid = "ASUS";
+const char* password = "gtx280gtx";
+const char* server_host = "192.168.1.6"; // IP твоего ПК с Python
+const uint16_t port_m = 8025; // Порт управления
+const uint16_t port_v = 8026; // Порт видео
 
-const char* websockets_server_host = ""; //CHANGE HERE
-const uint16_t websockets_server_port_m = 8025; // Управление
-const uint16_t websockets_server_port_v = 8026; // Видео
+WebSocketsClient client_m;
+WebSocketsClient client_v;
 
-camera_fb_t * fb = NULL;
+unsigned long lastFrameTime = 0;
+const int frameInterval = 50; // 20 FPS (50 мс)
 
-WebSocketsClient client_m; // Управление
-WebSocketsClient client_v; // Видео
+void stop_motors() {
+  analogWrite(12, 0); 
+  analogWrite(13, 0);
+  digitalWrite(14, LOW); 
+  digitalWrite(15, LOW);
+  digitalWrite(2, LOW);  // Выключаем свет при остановке
+}
 
 esp_err_t init_camera() {
   camera_config_t config;
   config.ledc_channel = LEDC_CHANNEL_0;
   config.ledc_timer = LEDC_TIMER_0;
-  config.pin_d0 = Y2_GPIO_NUM;
-  config.pin_d1 = Y3_GPIO_NUM;
-  config.pin_d2 = Y4_GPIO_NUM;
-  config.pin_d3 = Y5_GPIO_NUM;
-  config.pin_d4 = Y6_GPIO_NUM;
-  config.pin_d5 = Y7_GPIO_NUM;
-  config.pin_d6 = Y8_GPIO_NUM;
-  config.pin_d7 = Y9_GPIO_NUM;
-  config.pin_xclk = XCLK_GPIO_NUM;
-  config.pin_pclk = PCLK_GPIO_NUM;
-  config.pin_vsync = VSYNC_GPIO_NUM;
-  config.pin_href = HREF_GPIO_NUM;
-  config.pin_sscb_sda = SIOD_GPIO_NUM;
-  config.pin_sscb_scl = SIOC_GPIO_NUM;
-  config.pin_pwdn = PWDN_GPIO_NUM;
-  config.pin_reset = RESET_GPIO_NUM;
+  config.pin_d0 = Y2_GPIO_NUM; config.pin_d1 = Y3_GPIO_NUM;
+  config.pin_d2 = Y4_GPIO_NUM; config.pin_d3 = Y5_GPIO_NUM;
+  config.pin_d4 = Y6_GPIO_NUM; config.pin_d5 = Y7_GPIO_NUM;
+  config.pin_d6 = Y8_GPIO_NUM; config.pin_d7 = Y9_GPIO_NUM;
+  config.pin_xclk = XCLK_GPIO_NUM; config.pin_pclk = PCLK_GPIO_NUM;
+  config.pin_vsync = VSYNC_GPIO_NUM; config.pin_href = HREF_GPIO_NUM;
+  config.pin_sscb_sda = SIOD_GPIO_NUM; config.pin_sscb_scl = SIOC_GPIO_NUM;
+  config.pin_pwdn = PWDN_GPIO_NUM; config.pin_reset = RESET_GPIO_NUM;
   config.xclk_freq_hz = 20000000;
   config.pixel_format = PIXFORMAT_JPEG;
-  config.frame_size = FRAMESIZE_VGA;
-  config.jpeg_quality = 15;
+  config.frame_size = FRAMESIZE_QVGA; // 320x240 для высокой скорости и стабильности
+  config.jpeg_quality = 12;           // Баланс качества и размера
   config.fb_count = 2;
 
   esp_err_t err = esp_camera_init(&config);
   if (err != ESP_OK) {
-    Serial.printf("camera init FAIL: 0x%x", err);
+    Serial.printf("❌ Camera init FAIL: 0x%x\n", err);
     return err;
   }
-
-  sensor_t * s = esp_camera_sensor_get();
-  s->set_framesize(s, FRAMESIZE_VGA);
-  Serial.println("camera init OK");
+  Serial.println("✅ Camera init OK (QVGA)");
   return ESP_OK;
 }
 
-void stop_motors() {
-  moved = 0;
-  turn = 0;
-  brake = 0;
-  analogWrite(12, 0);
-  analogWrite(13, 0);
-  digitalWrite(14, LOW);
-  digitalWrite(15, LOW);
-}
-
+// Обработчик канала управления
 void handleEvents_m(WStype_t type, uint8_t * payload, size_t length) {
-  switch(type) {
-    case WStype_DISCONNECTED:
-      stop_motors();
-      Serial.println("[WS_M] Отключён");
-      break;
-    case WStype_CONNECTED:
-      Serial.println("[WS_M] Подключён к серверу управления");
-      client_m.sendTXT("Подключен к серверу управления");
-      break;
-    case WStype_TEXT:
-    {
-      Serial.printf("[WS_M] Получен текст: %s\n", payload);
+  if (type == WStype_DISCONNECTED) {
+    Serial.println("[WS_M] ❌ Отключён");
+    stop_motors();
+  } 
+  else if (type == WStype_CONNECTED) {
+    Serial.println("[WS_M] ✅ Подключён к серверу управления");
+    // ВАЖНО: Не отправляем здесь client_m.sendTXT(), это ломает соединение с Python!
+  } 
+  else if (type == WStype_BIN && length == sizeof(ControlPacket)) {
+    ControlPacket cmd;
+    memcpy(&cmd, payload, sizeof(ControlPacket));
 
-      StaticJsonDocument<200> doc;
-      DeserializationError error = deserializeJson(doc, (char*)payload);
-      if (error) {
-        Serial.print("deserializeJson() failed: ");
-        Serial.println(error.c_str());
-        return;
-      }
+    // 🔥 Прямое управление светом: Python сам решает, когда включать/выключать
+    digitalWrite(2, cmd.led_state);
 
-      led_state = doc["led_state"];
-      moved = doc["moved"];
-      turn = doc["turn"];
-      brake = doc["brake"];
+    // Расчёт итоговой тяги с учётом тормоза
+    int force = 0;
+    if (cmd.moved > 0) force = cmd.moved - cmd.brake;
+    else if (cmd.moved < 0) force = cmd.moved + cmd.brake;
+    else force = -cmd.brake;
 
-      if(led_state == 1) {
-        digitalWrite(2, !digitalRead(2));
-      }
+    force = constrain(force, -255, 255);
 
-      // Итоговая тяга: газ минус тормоз (может быть от -255 до +255)
-      int force = 0;
-      
-      if (moved > 0) {
-        // Едем вперед: тормоз уменьшает тягу вперед, а при сильном нажатии — дает реверс
-        force = moved - brake;
-      } else if (moved < 0) {
-        // Едем назад: тормоз гасит тягу назад, а при сильном нажатии — толкает вперед
-        force = moved + brake;
-      } else {
-        // Газ отпущен: тормоз работает как мягкий реверс (если машинка катится вперед)
-        force = -brake; 
-      }
-      
-      // Ограничиваем итоговое значение в рамках -255..255
-      force = constrain(force, -255, 255);
-      
-      // Подаем сигнал на драйвер
-      if (force > 0) {
-        analogWrite(12, force);
-        analogWrite(13, 0);
-      } else if (force < 0) {
-        analogWrite(12, 0);
-        analogWrite(13, -force);
-      } else {
-        analogWrite(12, 0);
-        analogWrite(13, 0);
-      }
+    // Управление моторами
+    if (force > 0) { analogWrite(12, force); analogWrite(13, 0); } 
+    else if (force < 0) { analogWrite(12, 0); analogWrite(13, -force); } 
+    else { analogWrite(12, 0); analogWrite(13, 0); }
 
-      if(turn > 0) {
-        digitalWrite(14, HIGH);
-        digitalWrite(15, LOW);
-      } else if(turn < 0) {
-        digitalWrite(14, LOW);
-        digitalWrite(15, HIGH);
-      } else {
-        digitalWrite(14, LOW);
-        digitalWrite(15, LOW);
-      }
-  }
-      break;
+    // Управление поворотом
+    if (cmd.turn > 0) { digitalWrite(14, HIGH); digitalWrite(15, LOW); } 
+    else if (cmd.turn < 0) { digitalWrite(14, LOW); digitalWrite(15, HIGH); } 
+    else { digitalWrite(14, LOW); digitalWrite(15, LOW); }
   }
 }
 
+// Обработчик канала видео
 void handleEvents_v(WStype_t type, uint8_t * payload, size_t length) {
-  switch(type) {
-    case WStype_DISCONNECTED:
-      Serial.println("[WS_V] Отключён");
-      break;
-    case WStype_CONNECTED:
-      Serial.println("[WS_V] Подключён к видеосерверу");
-      client_v.sendTXT("Подключен к видеосерверу");
-      break;
-    case WStype_TEXT:
-      Serial.printf("[WS_V] Получен текст: %s\n", payload);
-      break;
+  if (type == WStype_DISCONNECTED) {
+    Serial.println("[WS_V] ❌ Отключён");
+  } 
+  else if (type == WStype_CONNECTED) {
+    Serial.println("[WS_V] ✅ Подключён к видеосерверу");
   }
 }
 
 void setup() {
+  // 1. Инициализация пинов
   pinMode(12, OUTPUT);
   pinMode(13, OUTPUT);
-  pinMode(15, OUTPUT);
   pinMode(14, OUTPUT);
+  pinMode(15, OUTPUT);
   pinMode(2, OUTPUT);
+  
+  stop_motors(); // Гарантированно всё выключено при старте
 
-  digitalWrite(12, 0);
-  digitalWrite(14, 0);
-
-  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0); // отключить brownout
+  // 2. 🔥 ОТКЛЮЧЕНИЕ BROWNOUT DETECTOR (предотвращает перезагрузки от скачков тока)
+  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);
 
   Serial.begin(115200);
+  Serial.println("\n--- Запуск ESP32-CAM ---");
 
+  // 3. Инициализация камеры
   init_camera();
 
+  // 4. Подключение к Wi-Fi с защитой от зависания
+  Serial.print("Подключение к Wi-Fi");
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false); // 🔥 Отключаем энергосбережение Wi-Fi для стабильности
   WiFi.begin(ssid, password);
-  while (WiFi.status() != WL_CONNECTED) {
+  
+  int attempts = 0;
+  while (WiFi.status() != WL_CONNECTED && attempts < 40) { // Таймаут 20 секунд
     delay(500);
     Serial.print(".");
+    attempts++;
   }
-  Serial.println(" Подключено к Wi-Fi");
 
-  // Подключаемся к серверу управления
-  client_m.begin(websockets_server_host, websockets_server_port_m, "/");
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.println("\n✅ Wi-Fi подключен!");
+    Serial.print("IP адрес: ");
+    Serial.println(WiFi.localIP());
+    Serial.print("Сила сигнала (RSSI): ");
+    Serial.print(WiFi.RSSI());
+    Serial.println(" dBm");
+  } else {
+    Serial.println("\n❌ Не удалось подключиться к Wi-Fi! Перезагрузка...");
+    delay(2000);
+    ESP.restart();
+  }
+
+  // 5. Инициализация WebSocket клиентов
+  client_m.begin(server_host, port_m, "/");
   client_m.onEvent(handleEvents_m);
-  client_m.enableHeartbeat(1000, 500, 2); // Проверка связи с сервером независимо от нажатий кнопок
+  client_m.setReconnectInterval(2000); // Переподключение каждые 2 сек при обрыве
+  // ❌ НЕ ИСПОЛЬЗУЙ client_m.enableHeartbeat() с Python websockets!
 
-
-  // Подключаемся к видеосерверу
-  client_v.begin(websockets_server_host, websockets_server_port_v, "/");
+  client_v.begin(server_host, port_v, "/");
   client_v.onEvent(handleEvents_v);
+  client_v.setReconnectInterval(2000);
 
-  Serial.println("Клиенты WebSocket инициализированы");
+  Serial.println("🚀 Клиенты WebSocket инициализированы. Ожидание команд...");
 }
 
 void loop() {
+  // Обслуживаем WebSocket соединения
   client_m.loop();
   client_v.loop();
 
-  if (!client_m.isConnected() && (moved != 0 || turn != 0 || brake != 0)) {
+  // 🔥 Безопасность: если связь с управлением пропала, останавливаем машинку
+  if (!client_m.isConnected()) {
     stop_motors();
   }
 
+  // Отправка видео с ограничением FPS (чтобы не перегружать Wi-Fi)
   if (client_v.isConnected()) {
-    fb = esp_camera_fb_get();
-    if (fb) {
-      client_v.sendBIN((const uint8_t*)fb->buf, fb->len);
-      esp_camera_fb_return(fb);
+    unsigned long now = millis();
+    if (now - lastFrameTime >= frameInterval) {
+      lastFrameTime = now;
+      
+      camera_fb_t * fb = esp_camera_fb_get();
+      if (fb) {
+        client_v.sendBIN(fb->buf, fb->len);
+        esp_camera_fb_return(fb);
+      }
     }
+  } else {
+    delay(10); // Небольшая пауза, если видео не подключено, чтобы разгрузить watchdog
   }
 }
