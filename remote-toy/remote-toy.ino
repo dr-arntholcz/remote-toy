@@ -85,36 +85,47 @@ void handleEvents_m(WStype_t type, uint8_t * payload, size_t length) {
     stop_motors();
   } 
   else if (type == WStype_CONNECTED) {
-    Serial.println("[WS_M] ✅ Подключён к серверу управления");
-    // ВАЖНО: Не отправляем здесь client_m.sendTXT(), это ломает соединение с Python!
+    Serial.println("[WS_M] ✅ Подключён к серверу управления (порт 8025)");
   } 
-  else if (type == WStype_BIN && length == sizeof(ControlPacket)) {
-    ControlPacket cmd;
-    memcpy(&cmd, payload, sizeof(ControlPacket));
+  else if (type == WStype_BIN) {
+    // 🔥 ПЕЧАТАЕМ РАЗМЕР ПОЛУЧЕННОГО ПАКЕТА
+    Serial.printf("[WS_M] 📦 Получено BIN-сообщение. Длина: %d байт (ожидалось 6)\n", length);
+    
+    if (length == sizeof(ControlPacket)) {
+      ControlPacket cmd;
+      memcpy(&cmd, payload, sizeof(ControlPacket));
+      
+      Serial.printf("   -> РАСШИФРОВКА: LED=%d, Move=%d, Turn=%d, Brake=%d\n", 
+                    cmd.led_state, cmd.moved, cmd.turn, cmd.brake);
 
-    // 🔥 Прямое управление светом: Python сам решает, когда включать/выключать
-    digitalWrite(2, cmd.led_state);
+      digitalWrite(2, cmd.led_state);
 
-    // Расчёт итоговой тяги с учётом тормоза
-    int force = 0;
-    if (cmd.moved > 0) force = cmd.moved - cmd.brake;
-    else if (cmd.moved < 0) force = cmd.moved + cmd.brake;
-    else force = -cmd.brake;
+      int force = 0;
+      if (cmd.moved > 0) force = cmd.moved - cmd.brake;
+      else if (cmd.moved < 0) force = cmd.moved + cmd.brake;
+      else force = -cmd.brake;
 
-    force = constrain(force, -255, 255);
+      force = constrain(force, -255, 255);
 
-    // Управление моторами
-    if (force > 0) { analogWrite(12, force); analogWrite(13, 0); } 
-    else if (force < 0) { analogWrite(12, 0); analogWrite(13, -force); } 
-    else { analogWrite(12, 0); analogWrite(13, 0); }
+      if (force > 0) { analogWrite(12, force); analogWrite(13, 0); } 
+      else if (force < 0) { analogWrite(12, 0); analogWrite(13, -force); } 
+      else { analogWrite(12, 0); analogWrite(13, 0); }
 
-    // Управление поворотом
-    if (cmd.turn > 0) { digitalWrite(14, HIGH); digitalWrite(15, LOW); } 
-    else if (cmd.turn < 0) { digitalWrite(14, LOW); digitalWrite(15, HIGH); } 
-    else { digitalWrite(14, LOW); digitalWrite(15, LOW); }
+      if (cmd.turn > 0) { digitalWrite(14, HIGH); digitalWrite(15, LOW); } 
+      else if (cmd.turn < 0) { digitalWrite(14, LOW); digitalWrite(15, HIGH); } 
+      else { digitalWrite(14, LOW); digitalWrite(15, LOW); }
+      
+    } else {
+      // 🔥 ЕСЛИ РАЗМЕР НЕ 6 БАЙТ, ПЕЧАТАЕМ СОДЕРЖИМОЕ, ЧТОБЫ ПОНЯТЬ, ЧТО ЭТО
+      Serial.print("   -> ⚠️ НЕВЕРНЫЙ РАЗМЕР! Содержимое: ");
+      for (size_t i = 0; i < length && i < 20; i++) {
+        Serial.print(payload[i], HEX);
+        Serial.print(" ");
+      }
+      Serial.println();
+    }
   }
 }
-
 // Обработчик канала видео
 void handleEvents_v(WStype_t type, uint8_t * payload, size_t length) {
   if (type == WStype_DISCONNECTED) {

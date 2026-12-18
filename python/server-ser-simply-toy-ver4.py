@@ -43,16 +43,19 @@ class TextPrint:
         self.line_height = 15
 
 # === Обработчик WebSocket управления (Порт 8025) ===
+# === Обработчик WebSocket управления (Порт 8025) ===
 async def handler_joystick(websocket):
-    logging.info("🌐 Клиент джойстика подключен!")
+    logging.info("🌐 Клиент джойстика подключен на порт 8025!")
+    send_count = 0
     try:
         while not stop_event.is_set():
             try:
-                # Берем 6-байтный пакет и мгновенно отправляем
                 data = joystick_data_queue.get_nowait()
+                send_count += 1
+                # 🔥 ПЕЧАТАЕМ ТОЧНО ТО, ЧТО ОТПРАВЛЯЕМ (в hex и расшифровке)
+                logging.info(f"📤 Отправка #{send_count}: {data.hex()} | LED:{data[0]}, Move:{struct.unpack('<h', data[1:3])[0]}, Turn:{struct.unpack('<h', data[3:5])[0]}, Brake:{data[5]}")
                 await websocket.send(data)
             except queue.Empty:
-                # Микро-пауза, чтобы не грузить CPU на 100% в холостом цикле
                 await asyncio.sleep(0.01)
             except websockets.exceptions.ConnectionClosed:
                 logging.warning("🌐 Соединение джойстика разорвано")
@@ -61,7 +64,6 @@ async def handler_joystick(websocket):
         logging.error(f"❌ Ошибка джойстика: {e}")
     finally:
         logging.info("🔄 Обработчик джойстика завершён")
-
 # === Обработчик WebSocket видео (Порт 8026) ===
 async def handle_image_connection(websocket):
     logging.info("📷 Клиент изображения подключен!")
@@ -137,20 +139,36 @@ def run_pygame_loop():
 
         if joy is not None:
             try:
-                # Чтение осей (значения от -32768 до 32767, масштабируем до -255..255)
-                throttle = int(round(joy.get_axis(3) * 255))
-                brake = int(round((joy.get_axis(5) + 1) * 127.5))
-                # Направление УЖЕ включает trim. ESP32 получает готовое значение.
-                direction = int(round(joy.get_axis(0) * 255)) + trim
+                # 🔥 Читаем сырые значения осей
+                raw_throttle = joy.get_axis(3)
+                raw_brake_axis = joy.get_axis(5)
+                raw_direction = joy.get_axis(0)
 
-                # 1. Считываем текущее состояние кнопки света
+                # 🔥 ФУНКЦИЯ МЁРТВОЙ ЗОНЫ (обнуляем мелкие отклонения)
+                def apply_deadzone(value, deadzone=0.15):
+                    if abs(value) < deadzone:
+                        return 0.0
+                    return value
+
+                # Применяем deadzone 15% (стандарт для RC)
+                raw_throttle = apply_deadzone(raw_throttle, 0.15)
+                raw_direction = apply_deadzone(raw_direction, 0.15)
+
+                # Теперь масштабируем в диапазон -255..255
+                throttle = int(round(raw_throttle * 255))
+                direction = int(round(raw_direction * 255)) + trim
+
+                # Тормоз: ось обычно от -1 до 1, нам нужно 0..255
+                # Если ось тормоза в покое = -1, то (axis+1)*127.5 даёт 0..255
+                # Применяем deadzone и для тормоза
+                raw_brake = apply_deadzone(raw_brake_axis + 1, 0.15)  # Смещаем в 0..2
+                brake = int(round(raw_brake * 127.5))
+                brake = min(brake, 255)  # Ограничиваем максимум
+
+                # Свет
                 current_led_btn = int(joy.get_button(4))
-
-                # 2. 🔥 Ловим момент НАЖАТИЯ (переход из 0 в 1)
                 if current_led_btn == 1 and prev_led_btn == 0:
-                    led_state = 1 - led_state  # Инвертируем состояние
-
-                # 3. Запоминаем состояние для следующего кадра
+                    led_state = 1 - led_state
                 prev_led_btn = current_led_btn
 
                 display_data = {
@@ -161,12 +179,13 @@ def run_pygame_loop():
                     "trim": trim
                 }
 
-                # 🔥 Упаковка в 6 байт: < (little-endian), B (uint8), h (int16), h (int16), B (uint8)
                 data = struct.pack('<BhhB', led_state, throttle, direction, brake)
                 now = time.monotonic()
 
-                # Отправляем только при изменении данных или раз в 0.1 сек как "пульс" связи
                 if data != last_sent_data or (now - last_send_time >= 0.1):
+                    # 🔥 НОВОЕ: печатаем только когда значения существенные
+                    if throttle != 0 or direction != 0 or brake != 0:
+                        logging.info(f"🕹️ Движение: M={throttle}, T={direction}, B={brake}")
                     if joystick_data_queue.full():
                         try:
                             joystick_data_queue.get_nowait()

@@ -1,11 +1,11 @@
-# Remote Toy
+# Remote Toy ver 4.5
 
 Машинка с управлением через сеть.
 На ПК поднимается WebSocket-сервер на Python: принимает команды
 от геймпада и отправляет их клиенту — ESP32 с камерой.
 Клиент отправляет обратно картинку с камеры, она отображается
 в окне сервера.
-
+Перевёл на структуру вместо json.
 ## Плата
 AI Thinker ESP32-CAM
 
@@ -19,7 +19,6 @@ Arduino
 
 ### Arduino IDE
 - [arduinoWebSockets](https://github.com/Links2004/arduinoWebSockets)
-- [ArduinoJson](https://github.com/bblanchon/ArduinoJson/tree/7.x)
 
 ### Python
 - Pillow
