@@ -101,7 +101,7 @@ def run_pygame_loop():
     else:
         logging.error("❌ Джойстик НЕ найден! Подключите геймпад.")
 
-    screen = pygame.display.set_mode((500, 520))
+    screen = pygame.display.set_mode((642, 600))
     pygame.display.set_caption("🎮 FPV Controller (Binary Struct)")
     clock = pygame.time.Clock()
     textPrint = TextPrint()
@@ -183,7 +183,7 @@ def run_pygame_loop():
                 now = time.monotonic()
 
                 if data != last_sent_data or (now - last_send_time >= 0.1):
-                    # 🔥 НОВОЕ: печатаем только когда значения существенные
+                    # 🔥 НОВОЕ: печатаем ТОЛЬКО когда есть движение (любое!)
                     if throttle != 0 or direction != 0 or brake != 0:
                         logging.info(f"🕹️ Движение: M={throttle}, T={direction}, B={brake}")
                     if joystick_data_queue.full():
@@ -204,7 +204,7 @@ def run_pygame_loop():
                 pil_image = Image.open(BytesIO(raw_bytes)).convert("RGB")
                 img_surface = pygame.image.fromstring(pil_image.tobytes(), pil_image.size, pil_image.mode)
                 # Масштабируем под окно (480x360 отлично смотрится на 500x520)
-                current_image_surface = pygame.transform.scale(img_surface, (480, 360))
+                current_image_surface = pygame.transform.scale(img_surface, (640, 360)) # 16:9
         except queue.Empty:
             pass
         except Exception:

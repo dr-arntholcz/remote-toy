@@ -31,9 +31,9 @@ struct ControlPacket {
 #define HREF_GPIO_NUM     23
 #define PCLK_GPIO_NUM     22
 
-const char* ssid = "";
-const char* password = "";
-const char* server_host = ""; // IP твоего ПК с Python
+const char* ssid = "ASUS";
+const char* password = "gtx280gtx";
+const char* server_host = "192.168.1.6"; // IP твоего ПК с Python
 const uint16_t port_m = 8025; // Порт управления
 const uint16_t port_v = 8026; // Порт видео
 
@@ -63,10 +63,11 @@ esp_err_t init_camera() {
   config.pin_vsync = VSYNC_GPIO_NUM; config.pin_href = HREF_GPIO_NUM;
   config.pin_sscb_sda = SIOD_GPIO_NUM; config.pin_sscb_scl = SIOC_GPIO_NUM;
   config.pin_pwdn = PWDN_GPIO_NUM; config.pin_reset = RESET_GPIO_NUM;
-  config.xclk_freq_hz = 20000000;
+  
+  config.xclk_freq_hz = 20000000; 
   config.pixel_format = PIXFORMAT_JPEG;
-  config.frame_size = FRAMESIZE_QVGA; // 320x240 для высокой скорости и стабильности
-  config.jpeg_quality = 12;           // Баланс качества и размера
+  config.frame_size = FRAMESIZE_HD; 
+  config.jpeg_quality = 25;           
   config.fb_count = 2;
 
   esp_err_t err = esp_camera_init(&config);
@@ -74,10 +75,29 @@ esp_err_t init_camera() {
     Serial.printf("❌ Camera init FAIL: 0x%x\n", err);
     return err;
   }
-  Serial.println("✅ Camera init OK (QVGA)");
-  return ESP_OK;
-}
 
+  // 🔥 НАСТРОЙКА СЕНСОРА (СТРОГО ВНУТРИ ФУНКЦИИ, ДО return ESP_OK!)
+  sensor_t * s = esp_camera_sensor_get();
+  
+  s->set_exposure_ctrl(s, 0); 
+  s->set_ae_level(s, -2);      
+  s->set_gain_ctrl(s, 0);      
+  s->set_agc_gain(s, 30);      
+  
+  s->set_whitebal(s, 0);       
+  s->set_awb_gain(s, 0);       
+  s->set_wb_mode(s, 1);        
+  
+  s->set_special_effect(s, 0); 
+  s->set_bpc(s, 1);            
+  s->set_wpc(s, 1);            
+  s->set_raw_gma(s, 0);        
+  s->set_lenc(s, 0);           
+  
+  Serial.println("✅ Camera init OK (HD + Motion Blur Fix)");
+  
+  return ESP_OK; // ← Обязательно должно быть здесь!
+}
 // Обработчик канала управления
 void handleEvents_m(WStype_t type, uint8_t * payload, size_t length) {
   if (type == WStype_DISCONNECTED) {
@@ -111,9 +131,26 @@ void handleEvents_m(WStype_t type, uint8_t * payload, size_t length) {
       else if (force < 0) { analogWrite(12, 0); analogWrite(13, -force); } 
       else { analogWrite(12, 0); analogWrite(13, 0); }
 
-      if (cmd.turn > 0) { digitalWrite(14, HIGH); digitalWrite(15, LOW); } 
-      else if (cmd.turn < 0) { digitalWrite(14, LOW); digitalWrite(15, HIGH); } 
-      else { digitalWrite(14, LOW); digitalWrite(15, LOW); }
+      // 🔥 НОВОЕ: логируем поворот
+      if (cmd.turn != 0) {
+        Serial.printf("   -> 🔄 ПОВОРОТ: Turn=%d\n", cmd.turn);
+      }
+
+      if (cmd.turn > 0) { 
+        Serial.println("   -> Поворот ВПРАВО (14=HIGH, 15=LOW)");
+        digitalWrite(14, HIGH); 
+        digitalWrite(15, LOW); 
+      } 
+      else if (cmd.turn < 0) { 
+        Serial.println("   -> Поворот ВЛЕВО (14=LOW, 15=HIGH)");
+        digitalWrite(14, LOW); 
+        digitalWrite(15, HIGH); 
+      } 
+      else { 
+        Serial.println("   -> Поворот ВЫКЛЮЧЕН (14=LOW, 15=LOW)");
+        digitalWrite(14, LOW); 
+        digitalWrite(15, LOW); 
+      }
       
     } else {
       // 🔥 ЕСЛИ РАЗМЕР НЕ 6 БАЙТ, ПЕЧАТАЕМ СОДЕРЖИМОЕ, ЧТОБЫ ПОНЯТЬ, ЧТО ЭТО
