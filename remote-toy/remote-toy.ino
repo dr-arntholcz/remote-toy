@@ -31,9 +31,9 @@ struct ControlPacket {
 #define HREF_GPIO_NUM     23
 #define PCLK_GPIO_NUM     22
 
-const char* ssid = "ASUS";
-const char* password = "gtx280gtx";
-const char* server_host = "192.168.1.6"; // IP твоего ПК с Python
+const char* ssid = "";
+const char* password = "";
+const char* server_host = ""; // IP твоего ПК с Python
 const uint16_t port_m = 8025; // Порт управления
 const uint16_t port_v = 8026; // Порт видео
 
