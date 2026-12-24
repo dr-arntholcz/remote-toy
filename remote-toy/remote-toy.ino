@@ -1,13 +1,9 @@
-#include "esp_camera.h"
 #include <WiFi.h>
+#include "esp_camera.h"
+#include <ArduinoJson.h>
 #include <WebSocketsClient.h>
-#include "esp_timer.h"
-#include "img_converters.h"
-#include "fb_gfx.h"
 #include "soc/soc.h" //disable brownout problems
 #include "soc/rtc_cntl_reg.h" //disable brownout problems
-#include "driver/gpio.h"
-#include <ArduinoJson.h>
 
 int led_state = 0, moved = 0, turn = 0, brake = 0;
 
@@ -29,10 +25,10 @@ int led_state = 0, moved = 0, turn = 0, brake = 0;
 #define HREF_GPIO_NUM     23
 #define PCLK_GPIO_NUM     22
 
-const char* ssid     = ""; // CHANGE HERE
-const char* password = ""; // CHANGE HERE
+const char* ssid     = "ASUS"; // CHANGE HERE
+const char* password = "gtx280gtx"; // CHANGE HERE
 
-const char* websockets_server_host = ""; //CHANGE HERE
+const char* websockets_server_host = "192.168.1.6"; //CHANGE HERE
 const uint16_t websockets_server_port_m = 8025; // Управление
 const uint16_t websockets_server_port_v = 8026; // Видео
 
@@ -67,15 +63,7 @@ esp_err_t init_camera() {
   config.jpeg_quality = 15;
   config.fb_count = 2;
 
-  esp_err_t err = esp_camera_init(&config);
-  if (err != ESP_OK) {
-    Serial.printf("camera init FAIL: 0x%x", err);
-    return err;
-  }
-
-  sensor_t * s = esp_camera_sensor_get();
-  s->set_framesize(s, FRAMESIZE_VGA);
-  Serial.println("camera init OK");
+  esp_camera_init(&config);
   return ESP_OK;
 }
 
@@ -101,7 +89,7 @@ void handleEvents_m(WStype_t type, uint8_t * payload, size_t length) {
       break;
     case WStype_TEXT:
     {
-      Serial.printf("[WS_M] Получен текст: %s\n", payload);
+//      Serial.printf("[WS_M] Получен текст: %s\n", payload);
 
       StaticJsonDocument<200> doc;
       DeserializationError error = deserializeJson(doc, (char*)payload);
@@ -205,7 +193,6 @@ void setup() {
   // Подключаемся к серверу управления
   client_m.begin(websockets_server_host, websockets_server_port_m, "/");
   client_m.onEvent(handleEvents_m);
-  client_m.enableHeartbeat(1000, 500, 2); // Проверка связи с сервером независимо от нажатий кнопок
 
 
   // Подключаемся к видеосерверу
