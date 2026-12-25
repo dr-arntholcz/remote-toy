@@ -25,10 +25,10 @@ int led_state = 0, moved = 0, turn = 0, brake = 0;
 #define HREF_GPIO_NUM     23
 #define PCLK_GPIO_NUM     22
 
-const char* ssid     = "ASUS"; // CHANGE HERE
-const char* password = "gtx280gtx"; // CHANGE HERE
+const char* ssid     = "SSID_you_Wi-Fi"; // CHANGE HERE
+const char* password = "pass_you_Wi-Fi"; // CHANGE HERE
 
-const char* websockets_server_host = "192.168.1.6"; //CHANGE HERE
+const char* websockets_server_host = "you_IP_or_domen"; //CHANGE HERE
 const uint16_t websockets_server_port_m = 8025; // Управление
 const uint16_t websockets_server_port_v = 8026; // Видео
 
@@ -81,23 +81,17 @@ void handleEvents_m(WStype_t type, uint8_t * payload, size_t length) {
   switch(type) {
     case WStype_DISCONNECTED:
       stop_motors();
-      Serial.println("[WS_M] Отключён");
+//      Serial.println("[WS_M] Отключён от сервера управления");
       break;
     case WStype_CONNECTED:
-      Serial.println("[WS_M] Подключён к серверу управления");
+//      Serial.println("[WS_M] Подключён к серверу управления");
       client_m.sendTXT("Подключен к серверу управления");
       break;
     case WStype_TEXT:
     {
-//      Serial.printf("[WS_M] Получен текст: %s\n", payload);
 
       StaticJsonDocument<200> doc;
-      DeserializationError error = deserializeJson(doc, (char*)payload);
-      if (error) {
-        Serial.print("deserializeJson() failed: ");
-        Serial.println(error.c_str());
-        return;
-      }
+      deserializeJson(doc, (char*)payload, length);
 
       led_state = doc["led_state"];
       moved = doc["moved"];
@@ -108,33 +102,27 @@ void handleEvents_m(WStype_t type, uint8_t * payload, size_t length) {
         digitalWrite(2, !digitalRead(2));
       }
 
-      // Итоговая тяга: газ минус тормоз (может быть от -255 до +255)
       int force = 0;
       
       if (moved > 0) {
-        // Едем вперед: тормоз уменьшает тягу вперед, а при сильном нажатии — дает реверс
-        force = moved - brake;
+          force = moved - brake;
       } else if (moved < 0) {
-        // Едем назад: тормоз гасит тягу назад, а при сильном нажатии — толкает вперед
-        force = moved + brake;
+          force = moved + brake;
       } else {
-        // Газ отпущен: тормоз работает как мягкий реверс (если машинка катится вперед)
-        force = -brake; 
+          force = -brake;
       }
       
-      // Ограничиваем итоговое значение в рамках -255..255
       force = constrain(force, -255, 255);
       
-      // Подаем сигнал на драйвер
       if (force > 0) {
-        analogWrite(12, force);
-        analogWrite(13, 0);
+          analogWrite(12, force);
+          analogWrite(13, 0);
       } else if (force < 0) {
-        analogWrite(12, 0);
-        analogWrite(13, -force);
+          analogWrite(12, 0);
+          analogWrite(13, -force);
       } else {
-        analogWrite(12, 0);
-        analogWrite(13, 0);
+          analogWrite(12, 0);
+          analogWrite(13, 0);
       }
 
       if(turn > 0) {
@@ -155,14 +143,11 @@ void handleEvents_m(WStype_t type, uint8_t * payload, size_t length) {
 void handleEvents_v(WStype_t type, uint8_t * payload, size_t length) {
   switch(type) {
     case WStype_DISCONNECTED:
-      Serial.println("[WS_V] Отключён");
+//      Serial.println("[WS_V] Отключён от видеосервера");
       break;
     case WStype_CONNECTED:
-      Serial.println("[WS_V] Подключён к видеосерверу");
+//      Serial.println("[WS_V] Подключён к видеосерверу");
       client_v.sendTXT("Подключен к видеосерверу");
-      break;
-    case WStype_TEXT:
-      Serial.printf("[WS_V] Получен текст: %s\n", payload);
       break;
   }
 }
@@ -179,16 +164,16 @@ void setup() {
 
   WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0); // отключить brownout
 
-  Serial.begin(115200);
+//  Serial.begin(115200);
 
   init_camera();
 
   WiFi.begin(ssid, password);
   while (WiFi.status() != WL_CONNECTED) {
     delay(500);
-    Serial.print(".");
+//    Serial.print(".");
   }
-  Serial.println(" Подключено к Wi-Fi");
+//  Serial.println(" Подключено к Wi-Fi");
 
   // Подключаемся к серверу управления
   client_m.begin(websockets_server_host, websockets_server_port_m, "/");
@@ -199,7 +184,7 @@ void setup() {
   client_v.begin(websockets_server_host, websockets_server_port_v, "/");
   client_v.onEvent(handleEvents_v);
 
-  Serial.println("Клиенты WebSocket инициализированы");
+//  Serial.println("Клиенты WebSocket инициализированы");
 }
 
 void loop() {
