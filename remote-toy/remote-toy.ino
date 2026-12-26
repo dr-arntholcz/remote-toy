@@ -26,7 +26,7 @@ int led_state = 0, moved = 0, turn = 0, brake = 0;
 #define PCLK_GPIO_NUM     22
 
 const char* ssid     = "SSID_you_Wi-Fi"; // CHANGE HERE
-const char* password = "pass_you_Wi-Fi"; // CHANGE HERE
+const char* password = "passwd_you_wi-fi"; // CHANGE HERE
 
 const char* websockets_server_host = "you_IP_or_domen"; //CHANGE HERE
 const uint16_t websockets_server_port_m = 8025; // Управление
@@ -102,27 +102,20 @@ void handleEvents_m(WStype_t type, uint8_t * payload, size_t length) {
         digitalWrite(2, !digitalRead(2));
       }
 
-      int force = 0;
-      
-      if (moved > 0) {
-          force = moved - brake;
-      } else if (moved < 0) {
-          force = moved + brake;
-      } else {
-          force = -brake;
+      if (moved > 1) {
+          // Едем вперёд: тормоз уменьшает тягу
+          analogWrite(12, constrain(moved - brake, 0, 255));
+          analogWrite(13, 0);
+      } 
+      else if (moved < -1) {
+          // Едем назад: тормоз уменьшает тягу назад
+          analogWrite(12, 0);
+          analogWrite(13, constrain(abs(moved) - brake, 0, 255));
       }
-      
-      force = constrain(force, -255, 255);
-      
-      if (force > 0) {
-          analogWrite(12, force);
-          analogWrite(13, 0);
-      } else if (force < 0) {
-          analogWrite(12, 0);
-          analogWrite(13, -force);
-      } else {
-          analogWrite(12, 0);
-          analogWrite(13, 0);
+      else {
+          // Газ отпущен: стояночный тормоз (оба канала = brake)
+          analogWrite(12, brake);
+          analogWrite(13, brake);
       }
 
       if(turn > 0) {
