@@ -53,7 +53,7 @@ async def handler_joystick(websocket):
                 data = joystick_data_queue.get_nowait()
                 send_count += 1
                 # 🔥 ПЕЧАТАЕМ ТОЧНО ТО, ЧТО ОТПРАВЛЯЕМ (в hex и расшифровке)
-                logging.info(f"📤 Отправка #{send_count}: {data.hex()} | LED:{data[0]}, Move:{struct.unpack('<h', data[1:3])[0]}, Turn:{struct.unpack('<h', data[3:5])[0]}, Brake:{data[5]}")
+                # logging.info(f"📤 Отправка #{send_count}: {data.hex()} | LED:{data[0]}, Move:{struct.unpack('<h', data[1:3])[0]}, Turn:{struct.unpack('<h', data[3:5])[0]}, Brake:{data[5]}")
                 await websocket.send(data)
             except queue.Empty:
                 await asyncio.sleep(0.01)
@@ -184,8 +184,8 @@ def run_pygame_loop():
 
                 if data != last_sent_data or (now - last_send_time >= 0.1):
                     # 🔥 НОВОЕ: печатаем ТОЛЬКО когда есть движение (любое!)
-                    if throttle != 0 or direction != 0 or brake != 0:
-                        logging.info(f"🕹️ Движение: M={throttle}, T={direction}, B={brake}")
+                    # if throttle != 0 or direction != 0 or brake != 0:
+                        # logging.info(f"🕹️ Движение: M={throttle}, T={direction}, B={brake}")
                     if joystick_data_queue.full():
                         try:
                             joystick_data_queue.get_nowait()
