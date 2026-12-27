@@ -7,7 +7,7 @@
 в окне сервера.
 
 ## Плата
-AI Thinker ESP32-CAM
+AI Thinker ESP32-CAM + драйвер MX1508
 
 ## IDE
 Arduino
