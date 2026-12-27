@@ -10,14 +10,14 @@
 AI Thinker ESP32-CAM + драйвер MX1508
 
 ## IDE
-Arduino
+VS Code + PlatformIO
 
 ## Пакет плат для esp32
 2.0.17
 
 ## Библиотеки
 
-### Arduino IDE
+### VS Code + PlatformIO
 - [arduinoWebSockets](https://github.com/Links2004/arduinoWebSockets)
 
 ### Python
